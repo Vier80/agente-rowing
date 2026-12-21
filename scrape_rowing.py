@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agente Rowing – risultati del canottaggio olimpico (World Rowing -> Notion) (scheda 87)
 
-Versione 0.1 (21/12/2026) · prima versione, da usare in prova (DRY_RUN = true)
+Versione 0.2 (21/12/2026) · aggiunge le gare pubblicate solo in PDF (integrazioni_rowing.csv)
 ---------------------------------------------------------------------------
 Legge dal servizio dati pubblico di worldrowing.com (JSON) le gare principali e le scrive nel
 database Notion «🚣 Agente Rowing»: UNA RIGA PER EQUIPAGGIO E PER GARA (batteria, semifinale, finale…).
@@ -12,8 +12,10 @@ Specialità: le 15 di LA28, con i nomi ESATTI di «Disciplina» in Athletes:
 Gare: Mondiali, Coppa del Mondo, Europei, World Rowing Beach Sprint Finals (solo senior, all'aperto).
 Fuori: pesi leggeri, para, Under 19/23, master, indoor, e il coastal «endurance» (World Rowing Coastal
 Championships): usa le stesse sigle CM1x/CW1x/CMix2x ma è una gara lunga, non olimpica.
-Le gare i cui risultati World Rowing pubblica solo in PDF (es. Asiatici, Africani, Giochi del
-Mediterraneo) NON sono ancora lette: il rapporto le elenca (scheda 87 §3.2).
+Le gare che World Rowing pubblica solo in PDF (es. Asiatici, Africani, Giochi del Mediterraneo) si
+leggono da «integrazioni_rowing.csv», preparato una volta dai PDF ufficiali. I loro atleti si
+riconoscono nell'archivio World Rowing per nazione e nome, così hanno lo stesso «ID WR» delle altre gare.
+Le gare importanti ancora senza dati sono elencate in fondo al rapporto (scheda 87 §3.2).
 
 Regole:
 - scrive SOLO righe nuove: non modifica e non cancella mai (regola 10 del README);
@@ -46,8 +48,9 @@ from pathlib import Path
 import requests
 
 # ====================================================================== IMPOSTAZIONI
-VERSIONE = "0.1"
+VERSIONE = "0.2"
 CARTELLA = Path(".")
+INTEGRAZIONI = Path(__file__).with_name("integrazioni_rowing.csv")   # gare trascritte dai PDF ufficiali
 SITO = "https://worldrowing.com"
 API = "https://world-rowing-api.soticcloud.net/stats/api"   # la stessa usata dalle pagine del sito
 PAUSA = 1.0                 # secondi tra una richiesta e l'altra al sito (cortesia)
@@ -255,11 +258,11 @@ def chiama(percorso, parametri=None):
     return None
 
 
-def tutte_le_pagine(percorso, parametri):
-    """Il servizio dà al massimo 100 elementi per volta: legge tutte le pagine (None se una manca)."""
+def tutte_le_pagine(percorso, parametri, quanti=100):
+    """Il servizio dà «quanti» elementi per volta: legge tutte le pagine (None se una manca)."""
     elementi, pagina = [], 1
     while True:
-        dati = chiama(percorso, {**parametri, "paginate": 100, "page": pagina})
+        dati = chiama(percorso, {**parametri, "paginate": quanti, "page": pagina})
         if dati is None:
             return None
         elementi += dati.get("data") or []
@@ -273,8 +276,10 @@ def tutte_le_pagine(percorso, parametri):
         pagina += 1
 
 
-def elenco_gare():
-    """Competizioni del perimetro già concluse. Restituisce anche quelle importanti senza risultati nel sito."""
+def elenco_gare(da_csv):
+    """Competizioni del perimetro già concluse. Restituisce anche quelle importanti senza risultati nel sito.
+    «da_csv» = codici delle gare già nel file delle integrazioni: per quelle vale il file (se un giorno il
+    sito le pubblicasse, avrebbero ID diversi e creerebbero doppioni)."""
     oggi = date.today().isoformat()
     tutte = tutte_le_pagine("/competition", {
         "filter[StartDate]": DATA_INIZIO + "T00:00:00Z", "filterOptions[StartDate]": "greaterThanEqualTo",
@@ -288,6 +293,8 @@ def elenco_gare():
         if not fine or fine >= oggi:
             continue                                       # futura o in corso: si legge quando è finita
         if SOLO_GARA and SOLO_GARA.lower() not in nome_torneo(c).lower() and SOLO_GARA != c.get("CompetitionCode"):
+            continue
+        if c.get("CompetitionCode") in da_csv:
             continue
         if livello_di(c) and c.get("HasResults"):
             gare.append(c)
@@ -381,6 +388,100 @@ def leggi_gara(c):
                     "ID univoco": f"WR|{c['CompetitionCode']}|{g['RscCode'].rstrip('-')}|{barca}",
                 })
     return righe, note
+
+
+# ====================================================================== GARE DAI PDF
+def codice_gara(uid):
+    """'WR|ERBSC_2026_1|PDF-CM1x-…|ITA' -> 'ERBSC_2026_1'"""
+    return uid.split("|")[1]
+
+
+def leggi_integrazioni():
+    """Righe di integrazioni_rowing.csv, con le stesse chiavi delle righe lette dal sito."""
+    if not INTEGRAZIONI.exists():
+        log("File integrazioni_rowing.csv assente: leggo solo il servizio dati.")
+        return []
+    righe = []
+    with open(INTEGRAZIONI, encoding="utf-8-sig", newline="") as f:
+        for x in csv.DictReader(f, delimiter=";"):
+            sigla = x.pop("Barca sito")
+            disciplina, specialita, gender, persone = BARCHE[sigla]
+            r = {**x, "Disciplina": disciplina, "Specialità": specialita, "Gender": gender, "ID WR": ""}
+            for chiave in ("Batteria", "Posizione", "Partenti", "Piazzamento finale"):
+                r[chiave] = int(x[chiave]) if x[chiave] else None
+            chi = f"{r['Equipaggio']} ({r['Barca']})" if persone == 1 and r["Equipaggio"] else r["Barca"]
+            turno = f"{r['Turno']} {r['Batteria']}" if r["Batteria"] else r["Turno"]
+            r["Riga"] = " · ".join((chi, sigla, turno, r["Torneo"]))
+            r["sigla"] = sigla
+            righe.append(r)
+    return righe
+
+
+def parole(nome):
+    """'PEÑAREDONDO Rynjie-Gaquit' -> {'PENAREDONDO', 'RYNJIE', 'GAQUIT'}: senza accenti, ordine e trattini."""
+    n = unicodedata.normalize("NFKD", nome.replace("ø", "o").replace("Ø", "O").replace("ł", "l").replace("Ł", "L"))
+    return frozenset(re.findall(r"[A-Z]+", n.encode("ascii", "ignore").decode().upper()))
+
+
+def cerca_atleta(nome, candidati, attivi, solo_esatti=False):
+    """Atleta dell'archivio con lo stesso nome. «candidati» = [(parole, nome, codice)] della stessa nazione.
+    Prima cerco le stesse identiche parole; poi accetto un nome più lungo o più corto dell'altro, purché
+    abbiano almeno due parole in comune (es. «NTOUSKOS Stefanos» e «NTOUSKOS Stefanos Georgios»). Se restano
+    più persone scelgo chi ha già gareggiato dal 2025 («attivi»); se il dubbio resta, nessuna.
+    «solo_esatti» per il Vietnam: «LE Thi Hien» e «LE Thi Thu Hien» sono due persone diverse."""
+    p = parole(nome)
+    prove = [lambda q: q == p, lambda q: len(q & p) >= 2 and (q <= p or p <= q)]
+    for prova in prove[:1] if solo_esatti else prove:
+        trovati = {codice: n for q, n, codice in candidati if prova(q)}
+        if len(trovati) > 1:
+            trovati = {c: n for c, n in trovati.items() if c in attivi} or trovati
+        if len(trovati) == 1:
+            codice, n = next(iter(trovati.items()))
+            return n, codice
+        if trovati:
+            return None, "dubbio: " + ", ".join(f"{n} [{c}]" for c, n in trovati.items())
+    return None, "non trovato"
+
+
+def abbina_atleti(righe, attivi):
+    """Scrive «ID WR» e il nome ufficiale nelle righe dei PDF. Restituisce False se l'archivio non risponde:
+    in quel caso le righe NON vanno scritte (resterebbero per sempre senza codice)."""
+    paesi = tutte_le_pagine("/country", {})
+    if paesi is None:
+        return False
+    id_paese = {x.get("CountryCode"): x["id"] for x in paesi}
+    archivio, esiti = {}, {}
+    for noc in sorted({r["NOC"] for r in righe if r["Equipaggio"]}):
+        persone = tutte_le_pagine("/person", {"filter[countryId]": id_paese[noc]}, 1000) if noc in id_paese else []
+        if persone is None:
+            return False
+        archivio[noc] = []
+        for x in persone:
+            anno = (x.get("BirthDate") or "")[:4]
+            if not x.get("OVRCode") or (anno.isdigit() and int(anno) < 1970 and str(x["OVRCode"]) not in attivi):
+                continue                                       # atleti di altre epoche: solo confusione
+            nome = pulisci(f"{x.get('LastName') or ''} {x.get('FirstName') or ''}")
+            archivio[noc].append((parole(nome), nome, str(x["OVRCode"])))
+    for r in righe:
+        nomi, codici = [], []
+        for nome in (n for n in r["Equipaggio"].split(" / ") if n):
+            chiave = (r["NOC"], nome)
+            if chiave not in esiti:
+                esiti[chiave] = cerca_atleta(nome, archivio[r["NOC"]], attivi, r["NOC"] == "VIE")
+            ufficiale, codice = esiti[chiave]
+            nomi.append(ufficiale or nome)
+            codici.append(codice if ufficiale else "")
+        r["Equipaggio"] = " / ".join(nomi)
+        # chi non ha codice lascia il posto vuoto («,58790»), così i codici restano nell'ordine dei nomi
+        r["ID WR"] = ",".join(codici) if any(codici) else ""
+        if BARCHE[r["sigla"]][3] == 1 and nomi:
+            r["Riga"] = f"{nomi[0]} ({r['Barca']}) · " + r["Riga"].split(" · ", 1)[1]
+    persi = {k: e for k, (n, e) in esiti.items() if not n}
+    log(f"Atleti dei PDF: {len(esiti)} · riconosciuti nell'archivio World Rowing: {len(esiti) - len(persi)}"
+        f" · senza codice: {len(persi)}")
+    for (noc, nome), motivo in sorted(persi.items()):
+        log(f"    {noc} {nome}: {motivo}")
+    return True
 
 
 # ====================================================================== NOTION
@@ -550,21 +651,38 @@ def main():
         log("Notion non letto (prova senza Secrets): tutte le righe risultano nuove.")
 
     # 2. Elenco delle gare
-    gare, da_pdf = elenco_gare()
+    extra = [r for r in leggi_integrazioni() if r["Data"] >= DATA_INIZIO
+             and (not SOLO_GARA or SOLO_GARA.lower() in r["Torneo"].lower() or SOLO_GARA == codice_gara(r["ID univoco"]))
+             and (TURNI == "tutti" or r["Turno"].startswith("Final "))]
+    da_csv = {codice_gara(r["ID univoco"]) for r in extra}
+    log(f"  {len(da_csv)} gare trascritte dai PDF, {len(extra)} righe")
+    gare, da_pdf = elenco_gare(da_csv)
     if not gare:
         log("Nessuna gara scelta: controlla DATA_INIZIO e SOLO_GARA.")
 
     # 3. Lettura dei risultati e scrittura delle righe nuove
     tutte, visti, scritte, errori_notion, fermato = [], Counter(), 0, 0, False
-    pieno, ritrovate = bool(ids), 0
-    for c in gare:
+    pieno, ritrovate, abbinati = bool(ids), 0, None
+    # Dopo le gare del sito vengono quelle dei PDF: servono i codici degli atleti già letti
+    for c in gare + [{"csv": k} for k in dict.fromkeys(codice_gara(r["ID univoco"]) for r in extra)]:
         if minuti() > TEMPO_MAX_MINUTI:
             log(f"\n⏱ Limite di {TEMPO_MAX_MINUTI:.0f} minuti: mi fermo, il prossimo lancio riprende da qui.")
             fermato = True
             break
-        righe, note = leggi_gara(c)
+        if "csv" in c:
+            if abbinati is None:
+                log("\n--- Gare dai PDF ufficiali ---")
+                abbinati = abbina_atleti(extra, {k for r in tutte for k in r["ID WR"].split(",") if k})
+            if not abbinati:
+                errori_sito.append("archivio atleti non letto: gare dei PDF non scritte, riprova più tardi")
+                break
+            righe, note = [r for r in extra if codice_gara(r["ID univoco"]) == c["csv"]], []
+            nome, fine = righe[0]["Torneo"], max(r["Data"] for r in righe)
+        else:
+            righe, note = leggi_gara(c)
+            nome, fine = nome_torneo(c), c["EndDate"][:10]
         if not righe:
-            errori_sito.append(f"{nome_torneo(c)}: il sito la segna con risultati, ma non ho trovato righe")
+            errori_sito.append(f"{nome}: il sito la segna con risultati, ma non ho trovato righe")
         # Prima di scrivere rileggo da Notion le gare che hanno righe «nuove» (inutile se il db era vuoto)
         if pieno and not DRY_RUN:
             for prefisso in {gara_di(r) for r in righe if r["ID univoco"] not in ids}:
@@ -597,7 +715,7 @@ def main():
                         r["Esito"] = f"ERRORE: {e}"[:200]
                         log(f"      Errore Notion: {e}")
         tutte.extend(righe)
-        log(f"\n· {c['EndDate'][:10]} {nome_torneo(c)} [{c['CompetitionCode']}] · gare {len({gara_di(r) for r in righe})}"
+        log(f"\n· {fine} {nome} [{c.get('csv') or c['CompetitionCode']}] · gare {len({gara_di(r) for r in righe})}"
             f" · righe {len(righe)}, nuove {sum(r['Esito'] in ('nuova', 'scritta') for r in righe)}")
         for specialita in dict.fromkeys(r["Specialità"] for r in righe):       # podio di ogni specialità
             podio = sorted((r for r in righe if r["Specialità"] == specialita and r["Turno"] == "Final A"
@@ -616,13 +734,13 @@ def main():
         return " · ".join(f"{k} {v:,}" for k, v in Counter(r[chiave] for r in tutte if r[chiave]).most_common())
 
     log("\n" + "=" * 70)
-    log(f"Competizioni lette: {len(gare)} · gare: {len({gara_di(r) for r in tutte}):,} · righe: {len(tutte):,}"
+    log(f"Competizioni lette: {len({codice_gara(r['ID univoco']) for r in tutte})} · gare: {len({gara_di(r) for r in tutte}):,} · righe: {len(tutte):,}"
         f" · atleti diversi: {len({k for r in tutte for k in r['ID WR'].split(',') if k}):,}"
         f" · nuove: {sum(r['Esito'] in ('nuova', 'scritta') for r in tutte):,} · scritte: {scritte:,}"
         f" · errori Notion: {errori_notion}")
     for chiave in ("Livello", "Gender", "Disciplina", "Specialità", "Turno"):
         log(f"Per {chiave.lower()}: {conta(chiave)}")
-    log(f"Righe con Posizione 1: {sum(r['Posizione'] == 1 for r in tutte):,} (di norma uguali al numero delle gare)")
+    log(f"Righe con Posizione 1: {sum(r['Posizione'] == 1 for r in tutte):,} (nelle gare del sito: una per gara)")
     log(f"Stati: {conta('Stato') or 'nessuno'}")
     stati_nuovi = sorted({r["Stato"] for r in tutte if r["Stato"]} - STATI_NOTI)
     if stati_nuovi:
@@ -639,7 +757,7 @@ def main():
                     key=lambda r: (r["Posizione"], r["Data"])):
         log(f"  {r['Posizione']} · {r['Specialità']} · {r['Equipaggio']} · {r['Torneo']}")
     if da_pdf:
-        log(f"\nGare importanti senza risultati nel servizio dati ({len(da_pdf)}): vanno prese dai PDF (scheda 87 §3.2)")
+        log(f"\nGare importanti ancora senza dati ({len(da_pdf)}): fonte da trovare (scheda 87 §3.2)")
         for c in da_pdf:
             log(f"  - {c['StartDate'][:10]} {nome_torneo(c)} · {pagina_evento(c)}")
     log(f"\nRichieste a World Rowing: {richieste_fatte} · errori del sito: {len(errori_sito)}")
