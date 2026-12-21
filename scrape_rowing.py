@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Agente Rowing – risultati del canottaggio olimpico (World Rowing -> Notion) (scheda 87)
 
+Versione 0.3 (21/12/2026) · corregge a mano 40 nomi dei PDF (ATLETI_A_MANO)
 Versione 0.2 (21/12/2026) · aggiunge le gare pubblicate solo in PDF (integrazioni_rowing.csv)
 ---------------------------------------------------------------------------
 Legge dal servizio dati pubblico di worldrowing.com (JSON) le gare principali e le scrive nel
@@ -48,7 +49,7 @@ from pathlib import Path
 import requests
 
 # ====================================================================== IMPOSTAZIONI
-VERSIONE = "0.2"
+VERSIONE = "0.3"
 CARTELLA = Path(".")
 INTEGRAZIONI = Path(__file__).with_name("integrazioni_rowing.csv")   # gare trascritte dai PDF ufficiali
 SITO = "https://worldrowing.com"
@@ -423,6 +424,52 @@ def parole(nome):
     return frozenset(re.findall(r"[A-Z]+", n.encode("ascii", "ignore").decode().upper()))
 
 
+# Nomi scritti male nei PDF, o doppi nell'archivio World Rowing: qui il codice giusto è deciso a mano.
+# Controllati uno per uno il 21/12/2026 (nazione, genere, anno di nascita, gare fatte): scheda 87 §3.2.
+ATLETI_A_MANO = {
+    ("ALG", "AISSANI Difallah"): "62625",
+    ("ALG", "BOUCHAMMA Yassine"): "60255",
+    ("ALG", "BOUKHOUS Sidi Med Cherif"): "58284",
+    ("ALG", "FATAH Mohamed"): "54355",
+    ("ALG", "FATAH Mohamed Aymen"): "54355",
+    ("ALG", "FATAH Mohammed Aymene"): "54355",
+    ("ALG", "FATEH Aymen"): "54355",
+    ("ALG", "MEGUEDAD Lilya"): "57571",
+    ("ALG", "ZOUAD Abdennour"): "48804",
+    ("BRA", "PASSAOLD FILHO Daniel"): "59394",
+    ("CHI", "HOSTETTER Christina"): "51992",
+    ("CHN", "ZHAO Yechang"): "65775",
+    ("CIV", "FRANCK NDRI Kouadio"): "53746",
+    ("EGY", "ABDULLATIF Maryam"): "53488",
+    ("EGY", "ELBANNA AbdelKhalek"): "45411",
+    ("EGY", "ELBANNA Abdelkhalek"): "45411",
+    ("ESA", "CALVO Karla Maria"): "47506",
+    ("GBR", "BUCHAN Cam"): "44348",
+    ("HON", "AVILA GONZALEZ Elian"): "60447",
+    ("INA", "AISAH NABILA"): "62555",
+    ("INA", "DENDRI MAULIDZAR AL GHIFFARI"): "49681",
+    ("INA", "PATTIPEIHULU Arni Silva"): "65007",
+    ("IRQ", "AL-NUAMI Mohammed Kareem"): "62699",
+    ("KAZ", "ANZHELA POLYNINA"): "60427",
+    ("KSA", "QADRI HASAN"): "56442",
+    ("KUW", "ALFAQAAN Soaad"): "55155",
+    ("PER", "HAMANN SLATAR Geronimo"): "49458",
+    ("PHI", "PANGANTAO Darly"): "65772",
+    ("RSA", "KNEALE Alexia"): "63772",
+    ("SUD", "AHMED Abdallah"): "58553",
+    ("SWE", "BRUHN CARLSSON Marta"): "58489",
+    ("TUN", "BEN HAMOUDA Fedi"): "57658",
+    ("TUN", "DHAOUIDI Selma"): "45592",
+    ("TUN", "SBEITEYA Heni"): "53745",
+    ("TUN", "ZAMALI Sarra"): "51390",
+    ("TUN", "ZAMMELI Amina"): "60261",
+    ("TUN", "ZAMMELI Sarra"): "51390",
+    ("USA", "EDWARD Luke"): "59968",
+    ("USA", "HINLEY Elisabeth"): "56475",
+    ("VIE", "HUE PHAM THI"): "42607",
+}
+
+
 def cerca_atleta(nome, candidati, attivi, solo_esatti=False):
     """Atleta dell'archivio con lo stesso nome. «candidati» = [(parole, nome, codice)] della stessa nazione.
     Prima cerco le stesse identiche parole; poi accetto un nome più lungo o più corto dell'altro, purché
@@ -467,7 +514,11 @@ def abbina_atleti(righe, attivi):
         for nome in (n for n in r["Equipaggio"].split(" / ") if n):
             chiave = (r["NOC"], nome)
             if chiave not in esiti:
-                esiti[chiave] = cerca_atleta(nome, archivio[r["NOC"]], attivi, r["NOC"] == "VIE")
+                a_mano = ATLETI_A_MANO.get(chiave)
+                trovato = next(((n, c) for _, n, c in archivio[r["NOC"]] if c == a_mano), None)
+                esiti[chiave] = trovato or cerca_atleta(nome, archivio[r["NOC"]], attivi, r["NOC"] == "VIE")
+                if a_mano and not trovato:
+                    log(f"    ⚠ {r['NOC']} {nome}: il codice {a_mano} non è più nell'archivio")
             ufficiale, codice = esiti[chiave]
             nomi.append(ufficiale or nome)
             codici.append(codice if ufficiale else "")
