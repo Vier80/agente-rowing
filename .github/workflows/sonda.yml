@@ -1,0 +1,37 @@
+# Workflow «Sonda PDF Rowing» · versione 1 (21/12/2026) · Progetto LA28 · scheda 87
+# Da mettere nel repository vier80/agente-rowing come: .github/workflows/sonda.yml
+# Si lancia a mano, una volta sola: Actions → Sonda PDF Rowing → Run workflow. Non usa Notion.
+
+name: Sonda PDF Rowing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sonda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # 1. Scarica i file del repository
+      - uses: actions/checkout@v4
+
+      # 2. Prepara Python e la libreria per scaricare
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+
+      # 3. Scarica i PDF ufficiali
+      - run: python -u sonda_pdf.py
+
+      # 4. Li conserva in un unico zip per 7 giorni (scaricabile da «Artifacts»)
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-rowing
+          path: pdf/
+          retention-days: 7
+          if-no-files-found: ignore
